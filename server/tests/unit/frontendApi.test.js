@@ -304,22 +304,43 @@ test('submit errors: the server\'s field messages reach the user in plain words'
   });
 });
 
-test('submit errors: too large, server problem, not reachable', async () => {
-  const cases = [
+test('submit errors: permanent client errors reject, temporary server errors are queued', async () => {
+  const permanentCases = [
     [() => reply(413, { error: { code: 'PAYLOAD_TOO_LARGE', message: 'The request is too large.' } }), /too large to send/],
-    [() => reply(500, { error: { code: 'INTERNAL', message: 'x' } }), /server had a problem/],
-    [() => { throw new TypeError('fetch failed'); }, /Can't reach the READYLINK server/],
     [() => reply(400, { error: { code: 'CLIENT_ID_REQUIRED', message: 'Send your anonymous device id in the X-Client-Id header.' } }), /X-Client-Id/],
   ];
-  for (const [handler, expected] of cases) {
+
+  for (const [handler, expected] of permanentCases) {
     const fe = await serverFrontend(handler);
-    await assert.rejects(() => fe.API.submitReport(draft(), analysis()), (err) => expected.test(err.userMessage));
+    await assert.rejects(
+      () => fe.API.submitReport(draft(), analysis()),
+      (err) => expected.test(err.userMessage)
+    );
+  }
+
+  const temporaryCases = [
+    () => reply(500, { error: { code: 'INTERNAL', message: 'x' } }),
+    () => { throw new TypeError('fetch failed'); },
+  ];
+
+  for (const handler of temporaryCases) {
+    const fe = await serverFrontend(handler);
+    const queued = plain(await fe.API.submitReport(draft(), analysis()));
+
+    assert.match(queued.id, /^LOCAL-/);
+    assert.ok(queued.idempotencyKey);
+    assert.equal(plain(await fe.API.listPending()).length, 1);
   }
 });
 
-test('an answer without a report after a 201 is reported as unreadable (not as success)', async () => {
+test('an answer without a report after a 201 is queued for safe retry', async () => {
   const fe = await serverFrontend(() => reply(201, {}));
-  await assert.rejects(() => fe.API.submitReport(draft(), analysis()), (err) => /could not read/.test(err.userMessage));
+
+  const queued = plain(await fe.API.submitReport(draft(), analysis()));
+
+  assert.match(queued.id, /^LOCAL-/);
+  assert.ok(queued.idempotencyKey);
+  assert.equal(plain(await fe.API.listPending()).length, 1);
 });
 
 /* ============================ offline queue and sending later ============================ */

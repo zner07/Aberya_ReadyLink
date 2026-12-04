@@ -20,7 +20,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const SCHEMA_FILE = path.join(__dirname, 'schema.sql');
 
 function loadBetterSqlite3() {
@@ -189,6 +189,20 @@ function migrateV1ToV2(db) {
   }
 }
 
+function migrateV2ToV3(db) {
+  db.transaction(() => {
+    db.exec(`
+      ALTER TABLE reports ADD COLUMN idempotency_key TEXT;
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_reports_client_idempotency
+      ON reports (client_id, idempotency_key)
+      WHERE idempotency_key IS NOT NULL;
+
+      PRAGMA user_version = 3;
+    `);
+  });
+}
+
 /* Creates the tables when the database is new. Safe to run every time the server starts. */
 function initSchema(db) {
   const version = db.get('PRAGMA user_version').user_version;
@@ -207,6 +221,12 @@ function initSchema(db) {
 
   if (version === 1) {
     migrateV1ToV2(db);
+    migrateV2ToV3(db);
+    return;
+  }
+
+  if (version === 2) {
+    migrateV2ToV3(db);
   }
 }
 

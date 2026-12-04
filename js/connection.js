@@ -1,39 +1,41 @@
 /* Connection status and offline-first UI states.
 
-   WHAT IS REAL
-   - The Online/Offline pill follows the browser's own connection status (navigator.onLine and
-     the "online" / "offline" events).
+   - Online/Offline follows the browser connection status.
+   - Server mode stores offline reports in browser storage.
+   - When the connection returns, queued reports are automatically sent
+     while this page is open.
+   - Server mode requests a preliminary Gemini assessment before submission.
+   - Fallback mode uses local sample data and does not contact the server.
+   - Offline storage is browser-based; background sync while the page is
+     closed is not implemented.
 
-   WHAT IS DEMO ONLY (nothing below is a real offline system yet)
-   - "Simulate offline" is a demo switch so the states can be shown without turning Wi-Fi off.
-   - The "device queue" is the demo queue in js/api.js (localStorage). It is NOT IndexedDB, there
-     is no service worker, and nothing is synchronized automatically.
-   - "Sync now (demo)" only moves a report from the demo queue to the demo store. No server is
-     contacted and no server confirmation exists.
-
-   Sync states (the UI is ready for all four):
-     local     Saved locally   saved on this device while offline
-     pending   Pending sync    back online, waiting to be synchronized
-     syncing   Syncing         a sync is running
-     submitted Submitted       accepted (reports without a `sync` field count as submitted)
-
-   TODO(offline): replace the queue with a real offline store + background sync, then keep
-   setting report.sync to one of the four values above and this UI keeps working. */
-const NET={sim:false};                                   // DEMO: simulate offline switch
+   Sync states:
+     local     Saved locally
+     pending   Waiting to synchronize
+     syncing   Synchronization in progress
+     submitted Accepted by the server (server mode).
+*/
+const NET={sim:false};
+let autoSyncRunning=false;
+const activeSyncIds=new Set();                                  // DEMO: simulate offline switch
 const isOnline=()=>!NET.sim&&navigator.onLine!==false;
 
 const SYNC_STEPS=[['local','Saved locally'],['pending','Pending sync'],['syncing','Syncing'],['submitted','Submitted']];
 const SYNC_COPY={
-  local:'Saved on this device. A report made offline is meant to stay here until it can be synchronized. In this prototype it is kept in this browser only.',
-  pending:'You are back online and this report is waiting to be synchronized. Automatic sync is not built yet, so use Sync now to simulate it.',
-  syncing:'Simulating a sync. Nothing is sent to a real server.',
-  submitted:'Submitted to the demo store. There is no real server confirmation yet.'};
+  local:'Saved on this device. This sample-mode report is stored in this browser only and is not sent to the READYLINK server.',
+  pending:'This sample-mode report is stored locally. It cannot be sent to the READYLINK server.',
+  syncing:'Sample-mode synchronization is being demonstrated. No report is sent to the READYLINK server.',
+  submitted:'This sample-mode report is stored in this browser only. It has not been submitted to the READYLINK server.'
+};
 /* Server mode (Phase 2): sending a report is real, but the offline queue is still basic (it lives in this browser only). */
+
 const SYNC_COPY_SERVER={
-  local:'Saved on this device. It stays here until you are back online. This browser keeps it in its own storage, not in a full offline database yet.',
-  pending:'You are back online and this report is waiting to be sent. Automatic sending is not built yet, so use Send now.',
-  syncing:'Sending this report to the server.',
-  submitted:'Submitted. The report is saved in the READYLINK database.'};
+  local:'Saved on this device. It stays here until you are back online. This browser keeps it in its own storage.',
+  pending:'Your report is waiting to be sent. READYLINK will try automatically while this page is open. You can also select Send now.',
+  syncing:'Sending this report to the READYLINK server.',
+  submitted:'Submitted. The report is saved in the READYLINK database.'
+};
+
 const syncCopy=s=>(API.mode==='server'?SYNC_COPY_SERVER:SYNC_COPY)[s];
 const syncState=r=>r.sync||'submitted';
 const isQueued=r=>syncState(r)!=='submitted';
@@ -48,36 +50,133 @@ function syncSteps(cur){const i=SYNC_STEPS.findIndex(x=>x[0]===cur);
 
 function netPill(){const on=isOnline();
   return `<span class="net ${on?'on':'off'}" title="${on?'Connected':'No connection'}"><i></i>${on?'Online':'Offline'}${NET.sim?'<em>(simulated)</em>':''}</span>`}
+
 function netBox(){
-  return `<div class="netbox" aria-live="polite">${netPill()}<button class="linkbtn" data-act="simoffline" aria-pressed="${NET.sim}">${NET.sim?'Stop simulating offline':'Demo: simulate offline'}</button></div>`}
+  return `<div class="netbox" aria-live="polite">
+    ${netPill()}
+    ${API.mode==='server'?'':`<button class="linkbtn" data-act="simoffline" aria-pressed="${NET.sim}">${NET.sim?'Stop testing offline':'Test offline mode'}</button>`}
+  </div>`;
+}
+
+
 
 /* Note shown on the Review step, before sending. */
 function connNote(){
   return isOnline()
-   ?`<div class="note">${ic('check',16)}<span>${API.mode==='server'?'You are online. Sending saves the report in the READYLINK database.':'You are online. Sending saves the report to the demo store. There is no real server yet.'}</span></div>`
-   :`<div class="note">${ic('info',16)}<span>You are offline. Your report is meant to stay on this device until you are back online, then be synchronized. ${API.mode==='server'?'Until you send it, it is kept in this browser only, and the result above is a sample.':'In this prototype it is kept in this browser only (demo), and the result above is a sample.'}</span></div>${syncSteps('local')}`}
+   ?`<div class="note">${ic('check',16)}<span>${API.mode==='server'
+      ?'You are online. Sending saves your report in the READYLINK database.'
+      :'You are online. Reports are saved in this browser only and are not sent to the READYLINK server.'}</span></div>`
+   :`<div class="note">${ic('info',16)}<span>${API.mode==='server'
+      ?'You are offline. Your report details are saved in this browser until the connection returns. READYLINK will then request the server assessment and send your report while this page is open.'
+      :'You are offline. Your report is saved in this browser only. It is not sent to the READYLINK server.'}</span></div>${syncSteps('local')}`;
+}
+
 
 /* Sync card used on the success screen and on Track report for reports that are not submitted yet. */
 function syncBox(r,withNet=true){const s=syncState(r),can=s==='pending'&&isOnline();
-  return `<div class="syncbox"><div class="sb-head"><b>Sync status</b><span class="demotag" style="margin:0">Demo</span></div>${syncSteps(s)}<p class="small muted">${syncCopy(s)}</p>
+  return `<div class="syncbox"><div class="sb-head"><b>Sync status</b>${API.mode==='server'?'':'<span class="demotag" style="margin:0">Sample mode</span>'}</div>${syncSteps(s)}<p class="small muted">${syncCopy(s)}</p>
   ${s!=='submitted'?`<div class="act"><button class="btn primary sm" data-act="syncnow" data-id="${r.id}" ${can?'':'disabled'}>${s==='syncing'?(API.mode==='server'?'Sending…':'Syncing…'):(API.mode==='server'?'Send now':'Sync now (demo)')}</button></div>`:''}${withNet?netBox():''}</div>`}
 
 /* DEMO: updates the queue states to match the connection, then redraws. */
 async function applyConnectivity(){await API.setConnectivity(isOnline());await loadQueue()}
 function renderNet(){if(!IS_ADMIN_APP())render(true)}
-async function onConnectionChange(){await applyConnectivity();renderNet()}
+async function onConnectionChange(){
+  await applyConnectivity();
+  renderNet();
+
+  if(isOnline()&&API.mode==='server'){
+    autoSyncPending();
+  }
+}
+
+async function autoSyncPending(){
+  if(autoSyncRunning||!isOnline()||API.mode!=='server')return;
+
+  autoSyncRunning=true;
+
+  try{
+    await loadQueue();
+
+    const pending=Q
+      .filter(r=>syncState(r)==='pending')
+      .map(r=>r.id);
+
+    for(const id of pending){
+      if(!isOnline())break;
+
+      const success=await syncNow(id,{automatic:true});
+
+      if(!success)break;
+    }
+  }catch(e){
+    console.error('Automatic sync failed:',e);
+  }finally{
+    autoSyncRunning=false;
+  }
+}
 addEventListener('online',onConnectionChange);
 addEventListener('offline',onConnectionChange);
 
 /* DEMO: simulates one sync. TODO(offline): replace API.syncReport with the real sync call. */
-async function syncNow(id){
-  const r=findReport(id);if(!r||!isQueued(r)||syncState(r)==='syncing')return;
-  if(!isOnline()||syncState(r)!=='pending'){toast(API.mode==='server'?'Connect first, then send.':'Connect first, then sync (demo)');return}
-  await API.setQueueState(id,'syncing');await loadQueue();render(true);
-  try{const nr=await API.syncReport(id);
-    try{await Promise.all([loadReports(),loadQueue()])}catch(refreshErr){ // the report IS saved; only the refresh failed
-      if(!R.some(x=>x.id===nr.id))R.unshift(nr);try{await loadQueue()}catch(queueErr){/* shown again next time */}}
+
+async function syncNow(id,options={}){
+  const automatic=Boolean(options.automatic);
+  const r=findReport(id);
+
+  if(!r||!isQueued(r)||syncState(r)==='syncing')return false;
+  if(activeSyncIds.has(id))return false;
+
+  if(!isOnline()||syncState(r)!=='pending'){
+    if(!automatic){
+      toast(API.mode==='server'?'Connect first, then send.':'Connect first, then sync (demo)');
+    }
+    return false;
+  }
+
+  activeSyncIds.add(id);
+
+  try{
+    await API.setQueueState(id,'syncing');
+    await loadQueue();
+    render(true);
+
+    const nr=await API.syncReport(id);
+
+    try{
+      await Promise.all([loadReports(),loadQueue()]);
+    }catch(refreshErr){
+      if(!R.some(x=>x.id===nr.id))R.unshift(nr);
+      try{await loadQueue()}catch(queueErr){}
+    }
+
     if(D.done&&D.done.id===id)D.done=findReport(nr.id)||nr;
-    toast(API.mode==='server'?'Report sent to the server.':'Submitted (demo). No real server yet.');
-    if(location.hash==='#/track/'+id)goto('#/track/'+nr.id);else render(true)}
-  catch(e){await API.setQueueState(id,'pending');await loadQueue();toast((e&&e.userMessage)||'Sync failed (demo). Try again.');render(true)}}
+
+    if(!automatic){
+      toast(API.mode==='server'?'Report sent to the server.':'Submitted (demo). No real server yet.');
+    }
+
+    if(location.hash==='#/track/'+id){
+      goto('#/track/'+nr.id);
+    }else{
+      render(true);
+    }
+
+    return true;
+
+  }catch(e){
+    try{
+      await API.setQueueState(id,'pending');
+      await loadQueue();
+    }catch(queueErr){}
+
+    if(!automatic){
+      toast((e&&e.userMessage)||'Sync failed. Try again.');
+    }
+
+    render(true);
+    return false;
+
+  }finally{
+    activeSyncIds.delete(id);
+  }
+}

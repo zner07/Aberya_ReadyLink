@@ -51,9 +51,69 @@ const QUEUE_KEY='readylink-demo-queue-v1';
 const MY=[];                                                    // server mode: reports sent from this browser (GET /api/reports?mine=1). Filled by loadMine().
 const Q=[];                                                     // UI reads queued reports from here. Filled by loadQueue().
 const PRIORITY=[];                                              // UI reads the priority list from here. Filled by loadInsights().
+
 let _q=null;
-const qLoad=()=>{if(_q)return _q;try{const j=localStorage.getItem(QUEUE_KEY);if(j)_q=JSON.parse(j)}catch(e){}_q=_q||[];_q.forEach(r=>{if(r.sync==='syncing')r.sync='pending'});return _q};  // an interrupted sync goes back to pending
+
+function createIdempotencyKey(){
+  if(window.crypto&&typeof window.crypto.randomUUID==='function'){
+    return window.crypto.randomUUID();
+  }
+
+  const bytes=new Uint8Array(16);
+
+  if(window.crypto&&typeof window.crypto.getRandomValues==='function'){
+    window.crypto.getRandomValues(bytes);
+  }else{
+    for(let i=0;i<bytes.length;i++){
+      bytes[i]=Math.floor(Math.random()*256);
+    }
+  }
+
+  bytes[6]=(bytes[6]&0x0f)|0x40;
+  bytes[8]=(bytes[8]&0x3f)|0x80;
+
+  const hex=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+
+  return [
+    hex.slice(0,8),
+    hex.slice(8,12),
+    hex.slice(12,16),
+    hex.slice(16,20),
+    hex.slice(20)
+  ].join('-');
+}
+
 const qSave=()=>persist(QUEUE_KEY,_q);
+
+const qLoad=()=>{
+  if(_q)return _q;
+
+  try{
+    const j=localStorage.getItem(QUEUE_KEY);
+    if(j)_q=JSON.parse(j);
+  }catch(e){}
+
+  _q=_q||[];
+
+  let changed=false;
+
+  _q.forEach(r=>{
+    if(r.sync==='syncing'){
+      r.sync='pending';
+      changed=true;
+    }
+
+    if(!r.idempotencyKey){
+      r.idempotencyKey=createIdempotencyKey();
+      changed=true;
+    }
+  });
+
+  if(changed)qSave();
+
+  return _q;
+};
+
 
 const API={
   /** 'demo' = the code in this file (localStorage). 'server' = js/api-server.js. Set once by init(). */
@@ -127,92 +187,130 @@ async analyzeReport(draft){
 
   /** POST /reports  -> Report   (TODO(backend): upload draft.img to storage, save row)
    *  opts.offline = true puts the report in the DEMO device queue instead of the demo "server" store. */
-  async submitReport(draft,analysis,opts={}){
-  const valid=!!(
-    analysis &&
-    analysis.outcome==='hazard_detected' &&
-    ['tree','drain','road','pole','flood','slope','river','wall','other'].includes(analysis.type) &&
-    ['lo','mod','hi'].includes(analysis.level) &&
-    (
-      analysis.type==='other'
-        ? typeof analysis.hazardName==='string' &&
-          analysis.hazardName.trim().length>=3 &&
-          analysis.hazardName.trim().length<=60
-        : analysis.hazardName===null
-    ) &&
-    typeof analysis.reason==='string' &&
-    ['gemini','fallback','demo'].includes(analysis.source)
-  );
+    async submitReport(draft,analysis,opts={}){
+    const valid=!!(
+      analysis &&
+      analysis.outcome==='hazard_detected' &&
+      ['tree','drain','road','pole','flood','slope','river','wall','other'].includes(analysis.type) &&
+      ['lo','mod','hi'].includes(analysis.level) &&
+      (
+        analysis.type==='other'
+          ? typeof analysis.hazardName==='string' &&
+            analysis.hazardName.trim().length>=3 &&
+            analysis.hazardName.trim().length<=60
+          : analysis.hazardName===null
+      ) &&
+      typeof analysis.reason==='string' &&
+      ['gemini','fallback','demo'].includes(analysis.source)
+    );
 
-  if(!valid){
-    const err=new Error('invalid assessment');
-    err.userMessage='Only a valid preliminary hazard assessment can be submitted.';
-    throw err;
-  }
+    const queueWithoutAssessment=
+      API.mode==='server'&&opts.offline===true&&!analysis;
 
-  if(API.mode==='server'&&!opts.offline){
-    return ServerAPI.submitReport(draft,analysis);
-  }
+    if(!valid&&!queueWithoutAssessment){
+      const err=new Error('invalid assessment');
+      err.userMessage='Only a valid preliminary hazard assessment can be submitted.';
+      throw err;
+    }
 
-  await wait(500);
+    const idempotencyKey=createIdempotencyKey();
 
-  const assessment={
-    outcome:analysis.outcome,
-    type:analysis.type,
-    level:analysis.level,
-    hazardName:analysis.hazardName,
-    reason:analysis.reason,
-    source:analysis.source,
-    demo:Boolean(analysis.demo)
-  };
+    if(API.mode==='server'&&!opts.offline){
+      try{
+        return await ServerAPI.submitReport(draft,analysis,idempotencyKey);
+      }catch(e){
+        const retryable=(
+          !e.status ||
+          e.status===0 ||
+          e.status>=500 ||
+          (e.status>=200&&e.status<300)
+        );
 
-  const base={
-    type:analysis.type,
-    x:draft.x,
-    y:draft.y,
-    lat:typeof draft.lat==='number'?draft.lat:null,
-    lng:typeof draft.lng==='number'?draft.lng:null,
-    assessment,
-    ai:analysis.level,
-    lv:analysis.level,
-    st:'Pending',
-    date:todayStr(),
-    desc:(draft.desc||'').trim()||'No description provided.',
-    brgy:brgyAt(draft.x,draft.y),
-    mine:true,
-    img:draft.img||null
-  };
+        if(!retryable)throw e;
 
-  if(opts.offline){
-    const q=qLoad(),n=Math.max(0,...q.map(r=>parseInt(r.id.slice(6),10)))+1;
+        opts={...opts,offline:true};
+        API.lastWarning='The server could not confirm your submission. Your report was saved on this device and will retry when the connection returns.';
+      }
+    }
+
+    await wait(500);
+
+    const assessment=valid?{
+      outcome:analysis.outcome,
+      type:analysis.type,
+      level:analysis.level,
+      hazardName:analysis.hazardName,
+      reason:analysis.reason,
+      source:analysis.source,
+      demo:Boolean(analysis.demo)
+    }:null;
+
+    const base={
+      type:valid?analysis.type:null,
+      selectedType:draft.type||null,
+      x:draft.x,
+      y:draft.y,
+      lat:typeof draft.lat==='number'?draft.lat:null,
+      lng:typeof draft.lng==='number'?draft.lng:null,
+      assessment,
+      needsAssessment:!valid,
+      ai:valid?analysis.level:null,
+      lv:valid?analysis.level:null,
+      st:'Pending',
+      date:todayStr(),
+      desc:(draft.desc||'').trim()||'No description provided.',
+      brgy:brgyAt(draft.x,draft.y),
+      mine:true,
+      img:draft.img||null
+    };
+
+    if(opts.offline){
+      const q=qLoad();
+      const n=Math.max(0,...q.map(r=>parseInt(r.id.slice(6),10)))+1;
+
+      const r={
+        ...base,
+        id:'LOCAL-'+String(n).padStart(3,'0'),
+        idempotencyKey,
+        sync:API.mode==='server'&&typeof isOnline==='function'&&isOnline()
+          ?'pending'
+          :'local',
+        log:[
+          {t:'Saved on this device',d:stampStr()},
+          ...(!valid?[{t:'Assessment pending until online',d:stampStr()}]:[])
+        ]
+      };
+
+      q.unshift(r);
+
+      if(!qSave()){
+        API.lastWarning='Your photo is shown now, but this browser is too full to keep it after a refresh.';
+      }
+
+      return{...r};
+    }
+
+    const db=dbLoad();
+    const n=Math.max(0,...db.map(r=>parseInt(r.id.slice(3),10)))+1;
+    const id='RL-'+String(n).padStart(3,'0');
+
     const r={
       ...base,
-      id:'LOCAL-'+String(n).padStart(3,'0'),
-      sync:'local',
-      log:[{t:'Saved on this device',d:stampStr()}]
+      id,
+      log:[
+        {t:'Report submitted',d:stampStr()},
+        {t:'Preliminary AI-assisted assessment generated',d:stampStr()}
+      ]
     };
-    q.unshift(r);
-    if(!qSave())API.lastWarning='Your photo is shown now, but this browser is too full to keep it after a refresh.';
+
+    db.unshift(r);
+
+    if(!dbSave()){
+      API.lastWarning='Your photo is shown now, but this browser is too full to keep it after a refresh.';
+    }
+
     return{...r};
-  }
-
-  const db=dbLoad();
-  const n=Math.max(0,...db.map(r=>parseInt(r.id.slice(3),10)))+1;
-  const id='RL-'+String(n).padStart(3,'0');
-
-  const r={
-    ...base,
-    id,
-    log:[
-      {t:'Report submitted',d:stampStr()},
-      {t:'Preliminary AI-assisted assessment generated',d:stampStr()}
-    ]
-  };
-
-  db.unshift(r);
-  if(!dbSave())API.lastWarning='Your photo is shown now, but this browser is too full to keep it after a refresh.';
-  return{...r};
-},
+  },
 
   /** PATCH /reports/:id  {status?, level?, remark?}  -> Report   (TODO(backend), admin only) */
   async updateReport(id,patch){
@@ -227,83 +325,197 @@ async analyzeReport(draft){
   /** DEMO device queue: reports saved on this device that are not submitted yet. TODO(offline) */
   async listPending(){return qLoad().map(r=>({...r,log:[...r.log]}))},
   /** DEMO: keeps queued reports in step with the connection (local <-> pending). */
-  async setConnectivity(online){const q=qLoad();let ch=false;
-    q.forEach(r=>{if(online&&r.sync==='local'){r.sync='pending';r.log.push({t:'Back online. Waiting to sync (demo)',d:stampStr()});ch=true}
-                  else if(!online&&r.sync==='pending'){r.sync='local';ch=true}});
-    if(ch)qSave()},
+  async setConnectivity(online){
+  const q=qLoad();
+  let ch=false;
+
+  q.forEach(r=>{
+    if(online&&r.sync==='local'){
+      r.sync='pending';
+      r.log.push({
+        t:'Back online. Waiting to sync',
+        d:stampStr()
+      });
+      ch=true;
+    }else if(!online&&r.sync==='pending'){
+      r.sync='local';
+      ch=true;
+    }
+  });
+
+  if(ch)qSave();
+},
   async setQueueState(id,state){const r=qLoad().find(x=>x.id===id);if(r){r.sync=state;qSave()}},
   /** DEMO ONLY: moves a queued report into the demo store. No server is contacted.
    *  TODO(offline/backend): POST the queued report (and its photo), return the saved Report. */
+
   async syncReport(id){
-  const q=qLoad(),i=q.findIndex(x=>x.id===id);
-  if(i<0)throw new Error('not in queue');
+    const q=qLoad();
+    const i=q.findIndex(x=>x.id===id);
 
-  const r=q[i],a=r.assessment;
+    if(i<0)throw new Error('not in queue');
 
-  const valid=!!(
-    a &&
-    a.outcome==='hazard_detected' &&
-    ['tree','drain','road','pole','flood','slope','river','wall','other'].includes(a.type) &&
-    ['lo','mod','hi'].includes(a.level) &&
-    typeof a.reason==='string' &&
-    a.reason.trim().length>0 &&
-    (
-      a.type==='other'
-        ? typeof a.hazardName==='string' &&
-          a.hazardName.trim().length>=3 &&
-          a.hazardName.trim().length<=60
-        : a.hazardName===null
-    ) &&
-    ['gemini','fallback','demo'].includes(a.source)
-  );
+    const r=q[i];
 
-  if(!valid){
-    const err=new Error('queued assessment needs review');
-    err.userMessage='This saved report has no valid preliminary assessment. Please create a new report and assessment before sending.';
-    throw err;
-  }
+    if(!r.idempotencyKey){
+      r.idempotencyKey=createIdempotencyKey();
+      qSave();
+    }
 
-  if(API.mode==='server'){
-    if(!['gemini','fallback'].includes(a.source)){
-      const err=new Error('demo assessment cannot be sent to server');
-      err.userMessage='This report has a demo assessment and cannot be synced to the server. Please create a new report using the server assessment.';
+    if(API.mode==='server'){
+      let a=r.assessment;
+
+      // Generate the assessment only when the queued report has none.
+      if(!a){
+        a=await ServerAPI.analyzeReport({
+          desc:r.desc,
+          img:r.img,
+          selectedType:r.selectedType||null
+        });
+
+        const validNew=!!(
+          a &&
+          a.outcome==='hazard_detected' &&
+          ['tree','drain','road','pole','flood','slope','river','wall','other'].includes(a.type) &&
+          ['lo','mod','hi'].includes(a.level) &&
+          typeof a.reason==='string' &&
+          a.reason.trim().length>0 &&
+          (
+            a.type==='other'
+              ? typeof a.hazardName==='string' &&
+                a.hazardName.trim().length>=3 &&
+                a.hazardName.trim().length<=60
+              : a.hazardName===null
+          ) &&
+          ['gemini','fallback'].includes(a.source)
+        );
+
+        if(!validNew){
+          const err=new Error('assessment unavailable');
+          err.userMessage='The server could not create a valid assessment yet. Your report is still saved on this device and will retry later.';
+          throw err;
+        }
+
+        // Persist the assessment before attempting report submission.
+        r.assessment={
+          outcome:a.outcome,
+          type:a.type,
+          level:a.level,
+          hazardName:a.hazardName,
+          reason:a.reason,
+          source:a.source,
+          demo:Boolean(a.demo)
+        };
+
+        r.type=a.type;
+        r.lv=a.level;
+        r.ai=a.level;
+        r.needsAssessment=false;
+
+        r.log.push({
+          t:a.source==='gemini'
+            ?'AI-assisted assessment generated (Gemini)'
+            :'Rule-based assessment generated',
+          d:stampStr(),
+          n:a.reason
+        });
+
+        qSave();
+      }
+
+      const valid=!!(
+        a &&
+        a.outcome==='hazard_detected' &&
+        ['tree','drain','road','pole','flood','slope','river','wall','other'].includes(a.type) &&
+        ['lo','mod','hi'].includes(a.level) &&
+        typeof a.reason==='string' &&
+        a.reason.trim().length>0 &&
+        (
+          a.type==='other'
+            ? typeof a.hazardName==='string' &&
+              a.hazardName.trim().length>=3 &&
+              a.hazardName.trim().length<=60
+            : a.hazardName===null
+        ) &&
+        ['gemini','fallback'].includes(a.source)
+      );
+
+      if(!valid){
+        const err=new Error('queued assessment needs review');
+        err.userMessage='This saved report has no valid server assessment. It remains saved on this device.';
+        throw err;
+      }
+
+      const saved=await ServerAPI.submitReport(
+        {
+          x:r.x,
+          y:r.y,
+          lat:r.lat,
+          lng:r.lng,
+          desc:r.desc,
+          img:r.img,
+          selectedType:r.selectedType||null
+        },
+        a,
+        r.idempotencyKey
+      );
+
+      q.splice(i,1);
+      qSave();
+      return saved;
+    }
+
+    // Demo mode retains its existing assessment requirement.
+    const a=r.assessment;
+
+    const valid=!!(
+      a &&
+      a.outcome==='hazard_detected' &&
+      ['tree','drain','road','pole','flood','slope','river','wall','other'].includes(a.type) &&
+      ['lo','mod','hi'].includes(a.level) &&
+      typeof a.reason==='string' &&
+      a.reason.trim().length>0 &&
+      (
+        a.type==='other'
+          ? typeof a.hazardName==='string' &&
+            a.hazardName.trim().length>=3 &&
+            a.hazardName.trim().length<=60
+          : a.hazardName===null
+      ) &&
+      ['gemini','fallback','demo'].includes(a.source)
+    );
+
+    if(!valid){
+      const err=new Error('queued assessment needs review');
+      err.userMessage='This saved report has no valid preliminary assessment.';
       throw err;
     }
 
-    const saved=await ServerAPI.submitReport(
-      {x:r.x,y:r.y,lat:r.lat,lng:r.lng,desc:r.desc,img:r.img},
-      a
-    );
+    await wait(1800);
 
+    const db=dbLoad();
+    const n=Math.max(0,...db.map(x=>parseInt(x.id.slice(3),10)))+1;
+    const nid='RL-'+String(n).padStart(3,'0');
+
+    const nr={
+      ...r,
+      id:nid,
+      sync:'submitted',
+      log:[
+        ...(r.log||[]),
+        {t:'Saved to local sample data (not submitted to server)',d:stampStr()},
+{t:'Sample preliminary assessment retained',d:stampStr()}
+      ]
+    };
+
+    db.unshift(nr);
+    dbSave();
     q.splice(i,1);
     qSave();
-    return saved;
-  }
 
-  await wait(1800);
+    return{...nr};
+  },
 
-  const db=dbLoad();
-  const n=Math.max(0,...db.map(x=>parseInt(x.id.slice(3),10)))+1;
-  const nid='RL-'+String(n).padStart(3,'0');
-
-  const nr={
-    ...r,
-    id:nid,
-    sync:'submitted',
-    log:[
-      ...(r.log||[]),
-      {t:'Synced to the demo store (no server yet)',d:stampStr()},
-      {t:'Preliminary assessment retained (demo)',d:stampStr()}
-    ]
-  };
-
-  db.unshift(nr);
-  dbSave();
-  q.splice(i,1);
-  qSave();
-
-  return{...nr};
-},
 
   /** GET /ai/priority-queue  -> [{id, level, reason}]   (TODO(ai))
    *  DEMO: returns the hand-written sample list from js/demo-insights.js. It is NOT an AI result. */

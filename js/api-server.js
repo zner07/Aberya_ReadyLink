@@ -75,7 +75,7 @@ const ServerAPI = (() => {
   }
 
   /* ---- one request ---------------------------------------------------------------------------- */
-  async function request(method, path, { body, timeoutMs, what } = {}) {
+  async function request(method, path, { body, timeoutMs, what, headers = {} } = {}) {
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), timeoutMs || cfg().REQUEST_TIMEOUT_MS || 20000) : null;
     try {
@@ -83,7 +83,12 @@ const ServerAPI = (() => {
       try {
         res = await fetch(base() + path, {
           method,
-          headers: { Accept: 'application/json', 'X-Client-Id': clientId(), ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+          headers: {
+  Accept: 'application/json',
+  'X-Client-Id': clientId(),
+  ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+  ...headers
+},
           body: body !== undefined ? JSON.stringify(body) : undefined,
           cache: 'no-store',
           credentials: 'same-origin', // the admin session cookie is HttpOnly: the browser sends it, this code never sees it
@@ -197,7 +202,7 @@ const ServerAPI = (() => {
      receives the selected photo as a data URL when one is available.
      Gemini or the deterministic fallback supplies the preliminary level;
      an admin must verify the report. */
-  async function submitReport(draft, analysis) {
+  async function submitReport(draft, analysis, idempotencyKey) {
   if (
     !analysis ||
     analysis.outcome !== 'hazard_detected' ||
@@ -232,7 +237,19 @@ const ServerAPI = (() => {
 
   if (draft.img) body.photo = draft.img;
 
-  const data = await request('POST', '/api/reports', { body });
+  if (
+  typeof idempotencyKey !== 'string' ||
+  !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(idempotencyKey)
+) {
+  throw new ApiError('invalid idempotency key', {
+    userMessage: 'The report submission key is invalid. Please try again.'
+  });
+}
+
+const data = await request('POST', '/api/reports', {
+  body,
+  headers: { 'Idempotency-Key': idempotencyKey }
+});
 
   if (!data.report) {
     throw new ApiError('unexpected answer', {

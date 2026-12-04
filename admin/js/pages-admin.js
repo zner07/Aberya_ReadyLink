@@ -13,12 +13,36 @@ function pageLogin(){
   <div class="field"><label for="pw">Password</label><div class="pwwrap"><input type="password" id="pw" autocomplete="current-password" maxlength="200" ${lock}><button type="button" class="pwtoggle" data-act="togglepw" aria-label="Show password" aria-pressed="false" aria-controls="pw" ${lock}>${ic('eye',20)}</button></div></div>
   <p class="small" id="lerr" style="color:var(--hi)" role="alert" hidden></p>
   <button class="btn primary" style="justify-content:center" type="submit" id="lbtn" ${lock}>Sign in</button></form></div></div>`}
-/* "Reports to prioritize": DEMO list from API.getPriorityQueue(). Not an AI result (see js/demo-insights.js). */
+
+/* Sample priority list is shown only in demo mode.
+   Server mode does not yet have a live prioritization service. */
 function priorityBox(){
-  const rows=PRIORITY.map(p=>({p,r:R.find(x=>x.id===p.id)})).filter(x=>x.r&&x.r.st!=='Resolved').slice(0,4);
-  return `<div class="glass box pq"><h3><span>Reports to prioritize<span class="demotag">Demo data</span></span><a class="btn ghost sm" href="#/reports">All reports</a></h3>
-  <p class="small muted pq-note">Sample ordering written by hand for this prototype. No AI model is connected yet, so this is not an AI result.</p>
-  <div class="pq-list">${rows.map(({p,r},i)=>`<div class="pq-row" data-go="#/report/${r.id}"><span class="pq-n">${i+1}</span><div class="pq-t"><b>${esc(title(r))}</b><small>${cat(r)}, ${r.brgy}</small></div><span class="pq-lv"><span class="lv ${p.level}">${LV[p.level]} priority</span></span><p class="pq-why">${esc(p.reason)}</p><a class="btn ghost sm pq-go" href="#/report/${r.id}" aria-label="Review ${esc(title(r))}">Review</a></div>`).join('')||'<div class="hint">No sample items to show.</div>'}</div></div>`}
+  if(API.mode==='server')return '';
+
+  const rows=PRIORITY.map(p=>({p,r:R.find(x=>x.id===p.id)}))
+    .filter(x=>x.r&&x.r.st!=='Resolved')
+    .slice(0,4);
+
+  return `<div class="glass box pq">
+    <h3>
+      <span>Reports to prioritize<span class="demotag">Sample data</span></span>
+      <a class="btn ghost sm" href="#/reports">All reports</a>
+    </h3>
+    <p class="small muted pq-note">
+      These are example priority suggestions, not AI-generated results.
+    </p>
+    <div class="pq-list">
+      ${rows.map(({p,r},i)=>`<div class="pq-row" data-go="#/report/${r.id}">
+        <span class="pq-n">${i+1}</span>
+        <div class="pq-t"><b>${esc(title(r))}</b><small>${cat(r)}, ${r.brgy}</small></div>
+        <span class="pq-lv"><span class="lv ${p.level}">${LV[p.level]} priority</span></span>
+        <p class="pq-why">${esc(p.reason)}</p>
+        <a class="btn ghost sm pq-go" href="#/report/${r.id}" aria-label="Review ${esc(title(r))}">Review</a>
+      </div>`).join('')||'<div class="hint">No sample items to show.</div>'}
+    </div>
+  </div>`;
+}
+
 function pageOverview(){
   const c=x=>R.filter(x).length,pend=R.filter(r=>r.st==='Pending').sort(byLevel).slice(0,5);
   const cc=CATS.map(k=>[k,R.filter(r=>cat(r)===k).length]),mx=Math.max(1,...cc.map(x=>x[1]));

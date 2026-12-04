@@ -83,6 +83,102 @@ const handlers = createReportHandlers({
     assert.equal(db.get('SELECT COUNT(*) AS n FROM reports').n, 1);
   });
 
+  t('POST with the same idempotency key returns the existing report without creating a duplicate', async ({ handlers, db }) => {
+    const key = '8f14e45f-ea3c-4b7a-9b2e-7d8c9f012345';
+    const headers = json({ 'idempotency-key': key });
+
+    const first = await call(handlers.create, {
+      headers,
+      body: body(),
+    });
+
+    const second = await call(handlers.create, {
+      headers,
+      body: body({ desc: 'Different retry description.' }),
+    });
+
+    assert.equal(first.error, undefined);
+    assert.equal(second.error, undefined);
+
+    assert.equal(first.res.statusCode, 201);
+    assert.equal(second.res.statusCode, 200);
+
+    assert.equal(second.res.body.report.id, first.res.body.report.id);
+    assert.equal(second.res.body.report.desc, first.res.body.report.desc);
+
+    assert.equal(
+      db.get('SELECT COUNT(*) AS n FROM reports').n,
+      1
+    );
+  });
+
+  t('POST with simultaneous requests using the same idempotency key creates only one report', async ({ db, config }) => {
+    const key = '8f14e45f-ea3c-4b7a-9b2e-7d8c9f012345';
+
+    let calls = 0;
+    let release;
+
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+
+    const aiService = {
+      async analyzeReport({ selectedType }) {
+        calls++;
+
+        if (calls === 2) {
+          release();
+        }
+
+        await gate;
+
+        return {
+          outcome: 'hazard_detected',
+          type: selectedType || 'drain',
+          level: 'mod',
+          hazardName: null,
+          reason: 'Test assessment for simultaneous requests.',
+          source: 'fallback',
+          demo: false,
+        };
+      },
+    };
+
+    const raceHandlers = createReportHandlers({
+      db,
+      geo,
+      config,
+      now: () => NOW,
+      aiService,
+    });
+
+    const headers = json({ 'idempotency-key': key });
+
+    const [first, second] = await Promise.all([
+      call(raceHandlers.create, { headers, body: body() }),
+      call(raceHandlers.create, { headers, body: body() }),
+    ]);
+
+    assert.equal(calls, 2);
+    assert.equal(first.error, undefined);
+    assert.equal(second.error, undefined);
+
+    assert.deepEqual(
+      [first.res.statusCode, second.res.statusCode].sort(),
+      [200, 201]
+    );
+
+    assert.equal(
+      first.res.body.report.id,
+      second.res.body.report.id
+    );
+
+    assert.equal(
+      db.get('SELECT COUNT(*) AS n FROM reports').n,
+      1
+    );
+  });
+
 
   t('POST without an AI service -> 503 AI_UNAVAILABLE', async ({ db, config }) => {
     const handlers = createReportHandlers({ db, geo, config, now: () => NOW });

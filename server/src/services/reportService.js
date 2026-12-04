@@ -66,7 +66,7 @@ function nextPublicId(db) {
 
 /* value comes from validateNewReport(). Returns the report in API format. */
 
-function createReport(db, { geo, uploadsDir, now = () => new Date() }, value, clientId) {
+function createReport(db, { geo, uploadsDir, now = () => new Date() }, value, clientId, idempotencyKey = null) {
   const assessment = value.assessment;
 
   const validHazardName = typeof assessment?.hazardName === 'string'
@@ -104,9 +104,9 @@ function createReport(db, { geo, uploadsDir, now = () => new Date() }, value, cl
     publicId = db.transaction(() => {
       const id = nextPublicId(db);
       const { lastInsertRowid } = db.run(
-        `INSERT INTO reports (public_id, type, lat, lng, ai_level, level, status, description, photo_file, client_id, is_sample, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?, 0, ?, ?)`,
-        [id, value.type, value.lat, value.lng, assessment.level, assessment.level, value.desc, photoFile, clientId, stamp, stamp]
+        `INSERT INTO reports (public_id, type, lat, lng, ai_level, level, status, description, photo_file, client_id, idempotency_key, is_sample, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?, ?, 0, ?, ?)`,
+        [id, value.type, value.lat, value.lng, assessment.level, assessment.level, value.desc, photoFile, clientId, idempotencyKey, stamp, stamp]
       );
 
       db.run(
@@ -144,6 +144,20 @@ function getReport(db, { geo }, publicId, clientId = null) {
   const row = db.get('SELECT * FROM reports WHERE public_id = ?', [publicId]);
   if (!row) return null;
   return toApiReport(row, eventsByReport(db, [row.id]).get(row.id), clientId, geo);
+}
+
+/* Returns an existing report for a repeated submission, or null. */
+function getReportByIdempotencyKey(db, { geo }, clientId, idempotencyKey) {
+  if (!clientId || !idempotencyKey) return null;
+
+  const row = db.get(
+    'SELECT public_id FROM reports WHERE client_id = ? AND idempotency_key = ?',
+    [clientId, idempotencyKey]
+  );
+
+  if (!row) return null;
+
+  return getReport(db, { geo }, row.public_id, clientId);
 }
 
 /* ---- admin review: change the status / level and add remarks -------------------------------------------------------
@@ -203,4 +217,4 @@ function updateReport(db, { geo, now = () => new Date() }, publicId, patch, clie
   return { report: getReport(db, { geo }, publicId, clientId), changed };
 }
 
-module.exports = { createReport, listReports, getReport, updateReport, nextPublicId, formatDate, formatStamp, BRGY, MAX_LIST, PUBLIC_ID };
+module.exports = { createReport, listReports, getReport, getReportByIdempotencyKey, updateReport, nextPublicId, formatDate, formatStamp, BRGY, MAX_LIST, PUBLIC_ID };

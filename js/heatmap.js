@@ -43,7 +43,7 @@ function heatLayer(list,hot){
   return `${defs}<g clip-path="url(#heatclip)">${blobs}</g>${dots}${ring}${badges}`;
 }
 
-const HEAT_LEGEND=`<div class="legend"><span>Fewer reports</span><i class="hgrad"></i><span>More reports</span><span class="demotag">Demo data</span></div>`;
+const HEAT_LEGEND=`<div class="legend"><span>Fewer reports</span><i class="hgrad"></i><span>More reports</span>${API.mode==='server'?'':'<span class="demotag">Sample data</span>'}</div>`;
 
 /* Side panel shown instead of the report detail while the Heatmap view is on. */
 function heatSummary(list){
@@ -51,8 +51,8 @@ function heatSummary(list){
   const cats=CATS.map(c=>[c,list.filter(r=>cat(r)===c).length]).filter(x=>x[1]).sort((a,b)=>b[1]-a[1]);
   const mx=cats.length?cats[0][1]:1;
   const names=h=>Object.entries(h.cats).sort((a,b)=>b[1]-a[1]).slice(0,2).map(x=>x[0]).join(' and ');
-  return `<div class="hs"><div class="hs-head"><h3>Hotspot summary</h3><span class="demotag" style="margin:0">Demo data</span></div>
-  <p class="small muted">Based on the sample reports in this prototype. It is not a real analysis.</p>
+  return `<div class="hs"><div class="hs-head"><h3>Hotspot summary</h3>${API.mode==='server'?'':'<span class="demotag" style="margin:0">Sample data</span>'}</div>
+  <p class="small muted">${API.mode==='server'?'Based on the reports currently in view. Hotspots show report clusters, not verified hazard assessments.':'Based on sample reports. Hotspots show report clusters, not verified hazard assessments.'}</p>
   <dl class="kv"><div><dt>Reports in view</dt><dd>${list.length}</dd></div><div><dt>High risk</dt><dd>${high}</dd></div><div><dt>Hotspots</dt><dd>${hs.length||'None yet'}</dd></div></dl>
   <div><span class="lab">Common hazard categories</span><div class="hbar" style="margin-top:10px">${cats.slice(0,4).map(([c,k])=>`<div><span><b>${c}</b><span class="muted">${k}</span></span><i><b style="width:${k/mx*100}%"></b></i></div>`).join('')||'<span class="faint small">No reports in view</span>'}</div></div>
   <div><span class="lab">Hotspots</span><div class="hs-list">${hs.map((h,i)=>`<button class="hs-item ${S.hot===i?'on':''}" data-act="hot" data-i="${i}"><span class="hs-n">${i+1}</span><span><b>${h.count} reports nearby</b><small>${names(h)}</small></span></button>`).join('')||'<span class="faint small">Reports are spread out. No group of 2 or more nearby reports yet.</span>'}</div></div></div>`;

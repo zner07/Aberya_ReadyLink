@@ -42,9 +42,17 @@ function guessType(t){const m=[[/tree|puno/i,'tree'],[/drain|barado|canal/i,'dra
 const PHRASES=['Near houses','Near a school','Gets worse when it rains','Blocks the road'];
 function wizBody(){
   const st=D.step;
-  if(D.done){const r=findReport(D.done.id)||D.done,q=isQueued(r);
+  if(D.done){
+   const r=findReport(D.done.id)||D.done;
+   const q=isQueued(r);
+   const pendingAssessment=!!r.needsAssessment||!r.assessment;
    return `<div class="glass success"><div class="tick ${q?'q':''}">${ic(q?'info':'check',28)}</div><div><h2>${q?'Saved on this device':'Report sent'}</h2><p class="lead" style="margin-top:10px">${q?'You are offline, so this report is waiting on your device. It is meant to be sent when you are back online.':'Thank you. Your report is now waiting for admin review.'}</p></div>
-   <dl class="kv" style="width:100%"><div><dt>Report ID</dt><dd>${q?'Assigned after sync':r.id}</dd></div><div><dt>Category</dt><dd>${cat(r)}</dd></div><div><dt>Suggested risk level</dt><dd>${lvB(r.lv)}</dd></div><div><dt>${q?'Sync status':'Status'}</dt><dd>${q?syncB(syncState(r)):stB(r.st)}</dd></div></dl>
+   <dl class="kv" style="width:100%">
+  <div><dt>Report ID</dt><dd>${q?'Assigned after sync':r.id}</dd></div>
+  <div><dt>Category</dt><dd>${pendingAssessment?'Pending assessment':cat(r)}</dd></div>
+  <div><dt>Suggested risk level</dt><dd>${pendingAssessment?'Pending assessment':lvB(r.lv)}</dd></div>
+  <div><dt>${q?'Sync status':'Status'}</dt><dd>${q?syncB(syncState(r)):stB(r.st)}</dd></div>
+</dl>
    ${q?syncBox(r,false):''}
    <div class="cta"><a class="btn primary" href="#/track/${r.id}">${ic('eye')} Track this report</a><a class="btn ghost" href="#/reports">Reports</a><button class="linkbtn" data-act="again">Report another risk</button></div></div>`}
   const head=`<div class="steps">${['Photo','Location','Details','Review'].map((s,i)=>{const n=i+1,c=n<st?'done':n===st?'cur':'';return n<st?`<button class="${c}" data-act="goto" data-s="${n}">${s}</button>`:`<div class="${c}">${s}</div>`}).join('')}</div>`;
@@ -65,7 +73,9 @@ function wizBody(){
    <div class="bar"><div style="display:flex;gap:4px;align-items:center"><button class="btn ghost" data-act="back">Back</button>${cancel}</div><button class="btn primary" data-act="next">${ic('spark',16)} Generate assessment</button></div>`}
   if(st===4){
   const a=D.res;
-  const valid=!!(
+const pendingOffline=API.mode==='server'&&!isOnline()&&!a;
+
+const valid=!!(
     a &&
     a.outcome==='hazard_detected' &&
     TYPES[a.type] &&
@@ -77,9 +87,9 @@ function wizBody(){
     )
   );
 
-  const source=a?.demo?'Demo mock assessment':
+  const source=a?.demo?'Sample assessment':
     a?.source==='gemini'?'Gemini-assisted assessment':
-    a?.source==='fallback'?'Rule-based (text only)':'Assessment';
+    a?.source==='fallback'?'Automated rule-based assessment':'Assessment';
 
   const outcomeMessages={
     no_hazard_detected:'No relevant community hazard was identified from the submitted information. This does not mean the area is confirmed safe.',
@@ -118,11 +128,17 @@ function wizBody(){
         </dl>
         <div class="meter ${a.level}"><i></i><i></i><i></i></div>
       `:`
-        <p style="margin-top:14px;font-weight:600">
-          ${outcomeMessages[a?.outcome]?'Assessment outcome: '+a.outcome.replaceAll('_',' '):'Assessment could not be validated.'}
+                <p style="margin-top:14px;font-weight:600">
+          ${pendingOffline
+            ?'Assessment pending'
+            :outcomeMessages[a?.outcome]
+              ?'Assessment outcome: '+a.outcome.replaceAll('_',' ')
+              :'Assessment could not be validated.'}
         </p>
         <p class="muted" style="margin-top:6px">
-          ${esc(a?.reason||outcomeMessages[a?.outcome]||'Please try again or provide clearer information.')}
+          ${pendingOffline
+            ?'You are offline. Your report details can be saved on this device now. READYLINK will request the server assessment when the connection returns.'
+            :esc(a?.reason||outcomeMessages[a?.outcome]||'Please try again or provide clearer information.')}
         </p>
       `}
     </div>
@@ -130,12 +146,12 @@ function wizBody(){
     <div class="note">${ic('shield',16)}
       <span>
         ${a?.demo
-          ?'Demo mock assessment only. The uploaded photo is not analyzed.'
+          ?'Sample assessment only. The uploaded photo is not analyzed, and this report is not sent to the READYLINK server.'
           :a?.source==='gemini'
             ?(D.img
               ?'Gemini generated this preliminary assessment using the uploaded photo and report details. A barangay admin must verify the report.'
               :'Gemini generated this preliminary assessment using the report details. A barangay admin must verify the report.')
-            :'This is a rule-based preliminary suggestion based on the report description and selected category. Its risk level is a fixed category default, not an assessment of the actual hazard severity. The uploaded photo is not analyzed by this fallback. A barangay admin must review and verify the report.'}
+            :'This is an automated, rule-based preliminary assessment based on the report description and selected category. It does not analyze the uploaded photo or determine actual hazard severity. A barangay admin must review and verify the report.'}
       </span>
     </div>
   `}
@@ -147,10 +163,9 @@ function wizBody(){
       <button class="btn ghost" data-act="back">Back</button>
       ${cancel}
     </div>
-    <button class="btn primary" data-act="submit"
-      ${D.scan||D.sending||!valid?'disabled':''}>
-      ${D.sending?'Sending…':isOnline()?'Send report':'Save on this device'}
-    </button>
+        <button class="btn primary" data-act="submit"
+      ${D.scan||D.sending||!(valid||pendingOffline)?'disabled':''}
+    >${D.sending?'Sending…':isOnline()?'Send report':'Save on this device'}</button>
   </div>`;
 }
 
@@ -211,11 +226,45 @@ function handleFile(fl){if(!fl)return;
   };
   rdr.readAsDataURL(fl);
 }
-async function runAnalysis(){const my=++D.run;D.scan=true;D.res=null;wizRender();
-  try{const res=await API.analyzeReport(D);if(my!==D.run)return;D.res=res}catch(e){if(my!==D.run)return;toast('Assessment failed. Please try again.');D.step=3;D.scan=false;wizRender();return}
-  D.scan=false;if(D.step===4)wizRender()}
+
+async function runAnalysis(){
+  const my=++D.run;
+
+  D.scan=true;
+  D.res=null;
+  wizRender();
+
+  // Do not request an assessment while offline.
+  // Let the resident review and save the report locally instead.
+  if(API.mode==='server'&&!isOnline()){
+    D.scan=false;
+    D.step=4;
+    wizRender();
+    return;
+  }
+
+  try{
+    const res=await API.analyzeReport(D);
+    if(my!==D.run)return;
+    D.res=res;
+  }catch(e){
+    if(my!==D.run)return;
+    toast('Assessment failed. Please try again.');
+    D.step=3;
+    D.scan=false;
+    wizRender();
+    return;
+  }
+
+  D.scan=false;
+  if(D.step===4)wizRender();
+}
+
+
 async function sendReport(){
-    const a=D.res;
+  const a=D.res;
+  const pendingOffline=API.mode==='server'&&!isOnline()&&!a;
+
   const valid=!!(
     a &&
     a.outcome==='hazard_detected' &&
@@ -227,27 +276,43 @@ async function sendReport(){
         : a.hazardName===null
     )
   );
-  if(D.sending||!valid)return;
-  D.sending=true;wizRender();
+
+  if(D.sending||!(valid||pendingOffline))return;
+
+  D.sending=true;
+  wizRender();
+
   try{
     const off=!isOnline();
-    const r=await API.submitReport(D,D.res,{offline:off});
-    try{await Promise.all([loadReports(),loadQueue()])}
-    catch(refreshErr){
-      if(!r.sync&&!R.some(x=>x.id===r.id))R.unshift(r)}
+    const r=await API.submitReport(D,a,{offline:off});
+
+    try{
+      await Promise.all([loadReports(),loadQueue()]);
+    }catch(refreshErr){
+      if(r.sync&&!Q.some(x=>x.id===r.id))Q.unshift(r);
+      else if(!r.sync&&!R.some(x=>x.id===r.id))R.unshift(r);
+    }
+
     D.done=findReport(r.id)||r;
     D.sending=false;
     wizRender();
     scrollTo({top:0});
-    toast(off?'Saved on this device (demo)':(API.mode==='server'?'Report sent to the server':'Report submitted (demo)'));
-    if(API.lastWarning){toast(API.lastWarning);API.lastWarning=null}
-  }
-  catch(e){
+
+    toast(r.sync&&r.sync!=='submitted'
+      ?'Saved on this device. It will sync when the connection is available.'
+      :(API.mode==='server'?'Report sent to the server':'Report submitted (demo)'));
+
+    if(API.lastWarning){
+      toast(API.lastWarning);
+      API.lastWarning=null;
+    }
+  }catch(e){
     D.sending=false;
     wizRender();
-    toast((e&&e.userMessage)||'Could not send the report. Please try again.')
+    toast((e&&e.userMessage)||'Could not send the report. Please try again.');
   }
 }
+
 
 /* ---- Risk map ---- */
 function filtered(){const f=F();return R.filter(r=>(f.lv==='all'||r.lv===f.lv)&&(f.cat==='all'||cat(r)===f.cat)&&(f.st==='all'||r.st===f.st)&&(!f.q||(r.id+' '+title(r)+' '+r.brgy+' '+r.desc).toLowerCase().includes(f.q.toLowerCase())))}
@@ -288,15 +353,24 @@ async function loadMyReports(){
 function tlHTML(r){const todo=isQueued(r)?['Sync','Verified']:STS.slice(si(r)+1);return `<ol class="tl">${(r.log||[]).map(e=>`<li>${e.t}${e.n?`<small>“${esc(e.n)}”</small>`:''}<small>${e.d}</small></li>`).join('')}${todo.map(s=>`<li class="todo">${s==='Sync'?'Waiting to sync':s==='Verified'?'Admin verification':s==='Under monitoring'?'Monitoring':'Resolution'}<small>Not yet</small></li>`).join('')}</ol>`}
 const coords=r=>{if(!plottable(r))return r.brgy||'';const g=geo(r.x,r.y);return `${r.brgy} · ${g.lat}, ${g.lng}`};
 function pageTrack(id){const r=findReport(id);
-  if(!r)return `<div class="wrap"><div class="glass" style="margin-top:46px"><div class="hint"><b>Report not found</b><span>It may have been removed when the demo data was reset.</span><a class="btn primary" href="#/reports">Back to Reports</a></div></div></div>`;
-  return `<div class="wrap"><div class="ph-head"><div><div class="crumb"><a href="#/reports">Reports</a>${ic('chev',12)}<span>${r.id}</span></div><h1 style="font-size:clamp(32px,4.4vw,52px)">${esc(title(r))}</h1><p class="lead">${r.brgy}, submitted ${r.date}</p></div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${lvB(r.lv)}${isQueued(r)?syncB(syncState(r)):stB(r.st)}${isQueued(r)?'':`<button class="btn ghost sm" data-go="#/map" data-sel="${r.id}">${ic('map',15)} View on map</button>`}</div></div>
+  if(!r)return `<div class="wrap"><div class="glass" style="margin-top:46px"><div class="hint"><b>Report not found</b><span>The report may have been removed or is no longer available.</span><a class="btn primary" href="#/reports">Back to Reports</a></div></div></div>`;
+  return `<div class="wrap"><div class="ph-head"><div><div class="crumb"><a href="#/reports">Reports</a>${ic('chev',12)}<span>${r.id}</span></div><h1 style="font-size:clamp(32px,4.4vw,52px)">${esc(title(r))}</h1><p class="lead">${r.brgy}, submitted ${r.date}</p></div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${r.needsAssessment||!r.assessment?'<span class="pill">Assessment pending</span>':lvB(r.lv)}${isQueued(r)?syncB(syncState(r)):stB(r.st)}${isQueued(r)?'':`<button class="btn ghost sm" data-go="#/map" data-sel="${r.id}">${ic('map',15)} View on map</button>`}</div></div>
   <div class="review" style="padding-bottom:40px"><div class="glass" style="padding:14px;display:grid;gap:16px">${photo(r)}<p style="padding:0 6px">${esc(r.desc)}</p><div style="border-radius:16px;overflow:hidden;border:1px solid var(--line)">${mapSVG({list:[r].filter(plottable),sel:r.id})}</div><p class="small muted" style="padding:0 6px">${coords(r)}</p></div>
-  <div class="stack">${isQueued(r)?`<div class="glass box">${syncBox(r)}</div>`:''}<div class="glass box"><h3>Progress</h3>${tlHTML(r)}</div><div class="glass box"><h3>${esc(assessmentLabel(r))}</h3><dl class="kv">
-<div><dt>Category</dt><dd>${esc(cat(r))}</dd></div>
-${r.type==='other'?`<div><dt>Hazard name</dt><dd>${esc(title(r))}</dd></div>`:''}
-<div><dt>Suggested level</dt><dd>${lvB(r.lv||r.ai)}</dd></div>
-<div><dt>Reason</dt><dd>${esc(aiReason(r))}</dd></div>
-</dl><div class="note" style="margin-top:14px">${ic('shield',16)}<span>This is a preliminary assessment. Admins must review every report before it is treated as confirmed.</span></div></div>`}
-
+  <div class="stack">${isQueued(r)?`<div class="glass box">${syncBox(r)}</div>`:''}<div class="glass box"><h3>Progress</h3>${tlHTML(r)}</div>
+<div class="glass box">
+<h3>${r.needsAssessment||!r.assessment?'Assessment pending':esc(assessmentLabel(r))}</h3>
+${r.needsAssessment||!r.assessment
+  ?'<p class="muted">The server will assess this report when the connection returns and the report syncs.</p>'
+  :`<dl class="kv">
+    <div><dt>Category</dt><dd>${esc(cat(r))}</dd></div>
+    ${r.type==='other'?`<div><dt>Hazard name</dt><dd>${esc(title(r))}</dd></div>`:''}
+    <div><dt>Suggested level</dt><dd>${lvB(r.lv||r.ai)}</dd></div>
+    <div><dt>Reason</dt><dd>${esc(aiReason(r))}</dd></div>
+  </dl>
+  <div class="note" style="margin-top:14px">${ic('shield',16)}<span>This is a preliminary assessment. Admins must review every report before it is treated as confirmed.</span></div>`
+}
+</div>
+</div></div>`;
+}
 
 

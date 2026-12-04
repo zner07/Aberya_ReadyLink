@@ -184,8 +184,20 @@ test('when the server is not running: auto mode uses demo data, forced server mo
 
   const forced = browser(baseUrl, fakeStorage(), { API_MODE: 'server' });
   await forced.API.init();
-  await assert.rejects(() => forced.API.listReports(), (err) => /Can't reach the READYLINK server/.test(err.userMessage));
-  await assert.rejects(() => forced.API.submitReport(sample().draft, sample().analysis), (err) => /Can't reach the READYLINK server/.test(err.userMessage));
+
+  await assert.rejects(
+    () => forced.API.listReports(),
+    (err) => /Can't reach the READYLINK server/.test(err.userMessage)
+  );
+
+  const queued = plain(
+    await forced.API.submitReport(sample().draft, sample().analysis)
+  );
+
+  assert.match(queued.id, /^LOCAL-/);
+  assert.ok(queued.idempotencyKey, 'the queued report keeps its idempotency key');
+  assert.equal(plain(await forced.API.listPending()).length, 1);
+
   t.after(() => {});
 });
 

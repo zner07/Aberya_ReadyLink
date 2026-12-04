@@ -1,4 +1,4 @@
--- READYLINK database schema, version 2.
+-- READYLINK database schema, version 3.
 -- The database itself rejects values the frontend does not understand (hazard types, levels, statuses).
 
 CREATE TABLE IF NOT EXISTS reports (
@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS reports (
   photo_file  TEXT,
   -- Anonymous device id used only to label "my reports". It is NOT authentication and is never returned by the API.
   client_id   TEXT,
+  -- Stable key used to prevent duplicate offline report submissions.
+  idempotency_key TEXT,
   -- 1 = sample report from js/seed-data.js, 0 = real report. Lets "npm run seed -- --reset" remove only sample data.
   is_sample   INTEGER NOT NULL DEFAULT 0 CHECK (is_sample IN (0, 1)),
   created_at  TEXT NOT NULL, -- ISO 8601, UTC
@@ -37,3 +39,7 @@ CREATE TABLE IF NOT EXISTS report_events (
 
 CREATE INDEX IF NOT EXISTS idx_report_events_report ON report_events (report_id, id);
 CREATE INDEX IF NOT EXISTS idx_reports_client ON reports (client_id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_reports_client_idempotency
+ON reports (client_id, idempotency_key)
+WHERE idempotency_key IS NOT NULL;

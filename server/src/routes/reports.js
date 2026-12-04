@@ -16,7 +16,13 @@ const { AppError } = require('../middleware/errors');
 const { requireAdmin } = require('../middleware/adminAuth');
 const { assertSameOrigin } = require('../middleware/origin');
 const { validateNewReport, validateUpdate, parseClientId } = require('../services/reportValidation');
-const { createReport, listReports, getReport, updateReport } = require('../services/reportService');
+const {
+  createReport,
+  listReports,
+  getReport,
+  getReportByIdempotencyKey,
+  updateReport,
+} = require('../services/reportService');
 
 function createReportHandlers({ db, geo, config, now, aiService }) {
   const deps = { geo, uploadsDir: config.uploadsDir, now };
@@ -87,6 +93,33 @@ function createReportHandlers({ db, geo, config, now, aiService }) {
         const cid = client(req);
         if (cid.state === 'missing') throw new AppError(400, 'CLIENT_ID_REQUIRED', 'Send your anonymous device id in the X-Client-Id header.');
         if (cid.state === 'invalid') throw new AppError(400, 'INVALID_CLIENT_ID', 'X-Client-Id must be 16 to 64 letters, numbers, "-" or "_".');
+
+        const rawIdempotencyKey = req.headers['idempotency-key'];
+        let idempotencyKey = null;
+
+        if (rawIdempotencyKey !== undefined) {
+          if (
+            typeof rawIdempotencyKey !== 'string' ||
+            !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(rawIdempotencyKey)
+          ) {
+            throw new AppError(400, 'INVALID_IDEMPOTENCY_KEY', 'Send a valid idempotency key for this report.');
+          }
+
+          idempotencyKey = rawIdempotencyKey;
+
+          const existingReport = getReportByIdempotencyKey(
+            db,
+            deps,
+            cid.id,
+            idempotencyKey
+          );
+
+          if (existingReport) {
+            return res.status(200)
+              .set('Location', `/api/reports/${existingReport.id}`)
+              .json({ report: existingReport });
+          }
+        }
 
         const { value, errors } = validateNewReport(req.body, { geo, maxPhotoBytes: config.maxPhotoBytes });
         if (!value) throw new AppError(400, 'VALIDATION', 'Please check the report and try again.', errors);
@@ -198,8 +231,38 @@ function createReportHandlers({ db, geo, config, now, aiService }) {
           },
         };
 
-        const report = createReport(db, deps, trustedValue, cid.id);
-        res.status(201).set('Location', `/api/reports/${report.id}`).json({ report });
+        let report;
+
+        try {
+          report = createReport(db, deps, trustedValue, cid.id, idempotencyKey);
+        } catch (err) {
+          if (
+            idempotencyKey &&
+            (
+              err.code === 'SQLITE_CONSTRAINT_UNIQUE' ||
+              err.errcode === 2067
+            )
+          ) {
+            const existingReport = getReportByIdempotencyKey(
+              db,
+              deps,
+              cid.id,
+              idempotencyKey
+            );
+
+            if (existingReport) {
+              return res.status(200)
+                .set('Location', `/api/reports/${existingReport.id}`)
+                .json({ report: existingReport });
+            }
+          }
+
+          throw err;
+        }
+
+        return res.status(201)
+          .set('Location', `/api/reports/${report.id}`)
+          .json({ report });
       } catch (err) {
         next(err);
       }

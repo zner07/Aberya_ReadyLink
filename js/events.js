@@ -73,5 +73,9 @@ async function boot(){
     $('#app').innerHTML=bootBox(`<div class="hint" role="alert"><b>Couldn't load the reports</b><span>${esc((err&&err.userMessage)||'Something went wrong while loading. Please try again.')}</span><button class="btn primary" data-act="retry-boot">Try again</button></div>`);
     return}
   S.reports.loadedAt=Date.now();
-  render()}
+render();
+
+if(isOnline()&&API.mode==='server'){
+  autoSyncPending();
+}}
 boot();
