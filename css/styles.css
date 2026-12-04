@@ -129,7 +129,7 @@ body[data-theme-dim] .ph{filter:brightness(.85)}
 
 /* flat list rows */
 .rows{display:grid}
-.rrow{display:grid;grid-template-columns:84px 1.6fr 1fr auto;gap:18px;align-items:center;padding:14px 0;border-top:1px solid var(--line);cursor:pointer;transition:background .2s}
+.rrow{display:grid;grid-template-columns:84px minmax(0,1fr) 180px 240px;gap:18px;align-items:center;padding:14px 0;border-top:1px solid var(--line);cursor:pointer;transition:background .2s}
 .rrow:hover{background:var(--accent-soft)}
 .rrow .ph{border-radius:10px}
 
@@ -306,7 +306,17 @@ footer{margin-top:90px;padding:26px 0 36px;border-top:1px solid var(--line);disp
 @media (max-width:620px){
   .nav .links,.nav .tail{display:none}
   .nav .logo span{display:inline}
-  .menubtn{display:grid;margin-left:auto;flex:none}
+  .menubtn{
+  display:grid;
+  margin-left:auto;
+  flex:none;
+  padding:0;
+  place-items:center;
+  line-height:0;
+}
+.menubtn svg{
+  display:block;
+}
   .menubtn .ic-close{display:none}
   body.menu-open .menubtn .ic-open{display:none}
   body.menu-open .menubtn .ic-close{display:block}

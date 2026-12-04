@@ -530,7 +530,7 @@ async analyzeReport(draft){
         if(r.ok){API.adminInfo={configured:true,authenticated:true,name:r.name,writes:r.writes};API.adminWrites=r.writes;return{ok:true,user:{name:r.name}}}
         return{ok:false,message:r.message,clearPassword:true}}
       catch(e){return{ok:false,message:(e&&e.userMessage)||'Could not sign in. Please try again.'}}}
-  await wait(350);if(!(email&&password))return{ok:false};try{sessionStorage.setItem('readylink-demo-admin','1')}catch(e){}return{ok:true,user:{name:'LGU Admin'}}},
+  await wait(350);if(!(email&&password))return{ok:false};try{sessionStorage.setItem('readylink-demo-admin','1')}catch(e){}return{ok:true,user:{name:'Barangay Admin'}}},
   /** POST /auth/logout  (TODO(auth)) */
   async signOut(){try{sessionStorage.removeItem('readylink-demo-admin')}catch(e){}
     if(API.mode==='server'){API.adminInfo=API.adminInfo?{...API.adminInfo,authenticated:false}:null;

@@ -14,7 +14,7 @@ function admShell(inner,on){
   ${L.map(([k,t,i])=>`<a class="it ${on===k?'on':''}" href="#/${k}">${ic(i,18)}${t}${k==='reports'&&open?`<b>${open}</b>`:''}</a>`).join('')}
   <div class="sp"></div><a class="it" href="../index.html">${ic('globe',18)}Public site</a>
   <div class="it" style="padding:6px 12px;display:flex">${themeBtn()}</div>
-  <div class="me"><div class="av">LG</div><div style="line-height:1.3"><b>LGU Admin</b><div class="faint small">Disaster risk office</div></div><button class="iconbtn" style="margin-left:auto;width:32px;height:32px" data-act="logout" aria-label="Sign out">${ic('out',15)}</button></div>
+  <div class="me"><div class="av">BA</div><div style="line-height:1.3"><b>Barangay Admin</b><div class="faint small">Barangay Alangilan</div></div><button class="iconbtn" style="margin-left:auto;width:32px;height:32px" data-act="logout" aria-label="Sign out">${ic('out',15)}</button></div>
   <button class="iconbtn menubtn" data-act="menu" aria-label="Menu" aria-expanded="false" aria-controls="mmenu"><span class="ic-open">${ic('menu',19)}</span><span class="ic-close">${ic('x',19)}</span></button></aside>
   <main class="amain">${inner}</main></div>
   <div class="nav-scrim" data-act="menu-close"></div>
