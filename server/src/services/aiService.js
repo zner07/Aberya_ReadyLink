@@ -310,9 +310,12 @@ function createAiService({ config, fetchImpl = globalThis.fetch } = {}) {
         });
 
         if (!response || !response.ok) {
+          const errorBody = response ? await response.text() : 'No response';
+
           console.warn(
-            `[READYLINK AI] Gemini http_error (status: ${response?.status ?? 'no response'}).`
+            `[READYLINK AI] Gemini http_error (status: ${response?.status ?? 'no response'}): ${errorBody.slice(0, 1000)}`
           );
+
           return null;
         }
 
